@@ -1,0 +1,1475 @@
+//+------------------------------------------------------------------+
+//|                                                    发财.mq5      |
+//|                                   最终版：趋势过滤+逆势马丁  |
+//|                                             发财                 |
+//+------------------------------------------------------------------+
+#property copyright "趋势过滤+逆势马丁，黄金货币对下，1参数点=0.1美元"
+#property description "免责声明：EA不能保证客户赢利,市场有风险"
+#property description "计算机及网络也存在间接风险,任何因素导致"
+#property description "的一切可能的风险及损失均由客户自己承担"
+#property version   "4.1"
+#property strict
+
+#include <Trade/Trade.mqh>
+CTrade trade;
+
+//+------------------------------------------------------------------+
+//| 枚举定义                                                         |
+//+------------------------------------------------------------------+
+enum BuyOrSell0 {
+   只做多 = 0,
+   只做空 = 1,
+   多空都做 = 2
+};
+
+enum ENUM_TREND_METHOD {
+   TREND_HEIKENASHI = 0,    // Heiken Ashi
+   TREND_SUPERTREND = 1    // SuperTrend 
+};
+
+//+------------------------------------------------------------------+
+//| 核心输入参数（重要前置）                                         |
+//+------------------------------------------------------------------+
+input string sep0 = "══════════ 基础设置 ══════════";
+input BuyOrSell0 多空方向 = 多空都做;
+input double 起始下单量 = 0.01;
+input double 翻倍 = 1.5;
+input int    单向最大单数 = 25;
+input int    顺势最大单数 = 50;
+input double 资金5W单笔最大下单量 = 3.0;
+
+input string sep1 = "══════════ 逆势马丁参数 ══════════";
+input double 逆势回调点数 = 1;
+input double 逆势加码间隔 = 5;
+input double 逆势加码间隔递减 = 0;
+input double 逆势加码间隔最小 = 5;
+input double 逆势盈利点数 = 2.5;
+input double 逆势盈利点数递减 = 0.1;
+input double 逆势盈利点数最小 = 0.5;
+input double 首单固定止盈点数 = 10.0;
+input double 动态回调强度 = 1;        // ADX每高于25一点，额外增加的回调点数
+input double 动态回调最大点数 = 15;   // 限制最大回调点数（设为0表示不限制）
+input int 限速起始单数 = 8;
+input bool   启用均价拉近加仓 = false;   // 超过限速单数后，用手数算法拉近均价
+input double 目标均价最大手数=10;
+input double 目标均价离现价间距=10;
+
+input string sep2 = "══════════ 顺势加码参数 ══════════";
+input bool   启用顺势加码 = false;
+input double 顺势加码间隔 = 9.0;
+input double 顺势盈利点数 = 10.0;
+
+input string sep3 = "══════════ 趋势过滤（核心） ══════════";
+input bool   启用趋势过滤 = true;
+input ENUM_TIMEFRAMES 趋势周期 = PERIOD_M5;
+input int    ADX周期 = 14;             // ADX 计算周期（用于强度过滤和动态回调）
+input double 趋势强度阈值 = 25.0;   // ADX 大于此值视为强趋势，0=关闭强度过滤（保持原行为）
+input ENUM_TREND_METHOD 趋势指标选择 = TREND_SUPERTREND;
+input int    趋势确认K线数 = 1;        // Heiken Ashi连续确认根数
+input string sep3_1 = "══════════ SuperTrend ══════════";
+input int    SuperTrend_ATR周期 = 18;      // ATR计算周期
+input double SuperTrend_ATR倍数 = 2;     // ATR倍数
+input string sep4 = "══════════ 反转剪枝（趋势反转处理） ══════════";
+input bool   启用反转剪枝 = true;
+input double 反转剪枝手数系数 = 1.0;
+input double 反转剪枝触发盈利点数 = 0;
+input double 对冲单盈利覆盖最新马丁单亏损比例=1;
+
+input string sep5 = "══════════ 风控与止损 ══════════";
+input bool   启用硬止损 = true;
+input double 硬止损比例 = 50;          // 占净值百分比
+input double 总亏损平仓 = 0.0;
+input double 总盈利平仓 = 0.0;
+input double 整体移动止损点数 = 0.0;
+input double 移动止损最小步长 = 0;
+input double 移动止损启动盈利点数 = 0;
+input string sep7 = "══════════ 辅助功能 ══════════";
+input bool   启用区间控制 = false;
+input int    区间K线数 = 8;
+input bool   显示图表信息 = false;
+input bool   显示止盈价格 = true;
+input int    显示浮亏单数 = 7;
+input bool   启用虚拟下单 = false;
+input int    虚拟下单单数 = 10;
+input int    滑点 = 3;
+input string 定单注释 = "发财";
+
+input string sep8 = "══════════ 时间控制 ══════════";
+input bool   启用时间控制 = false;
+input int    开始小时 = 8;
+input int    开始分钟 = 0;
+input int    结束小时 = 19;
+input int    结束分钟 = 0;
+
+input string sep10 = "══════════ 其他 ══════════";
+const int AUTHORIZED_ACCOUNT = 0;   // 写死的授权账号，不暴露给用户
+datetime 时间限制 = D'3000.12.9';
+string 作者QQ = "2208034608";
+string 加载货币M1 = "XAUUSD EURUSD GBPUSD USDCAD USDJPY USDCHF EURGBP AUDUSD NZDUSD EURCHF";
+
+//+------------------------------------------------------------------+
+//| 全局常量                                                         |
+//+------------------------------------------------------------------+
+#define MAGIC_MARTIN  10533
+#define MAGIC_HEDGE   10534  // 反转剪枝对冲单专用
+
+//+------------------------------------------------------------------+
+//| 全局变量（保留原名，确保最小改动）                                |
+//+------------------------------------------------------------------+
+int Gi_144 = 0, Gi_148 = 0;
+double G_order_open_price_150, G_order_open_price_158, G_order_open_price_151, G_order_open_price_159;
+double G_order_open_price_152, G_order_open_price_153, G_order_open_price_160, G_order_open_price_161;
+double Gd_168, Gd_176, Gd_184, Gd_192, Gd_200, Gd_208, Gd_216, Gd_217, Gd_218, Gd_219;
+bool TrackZoer0 = true, TrackZoer1 = true, TrackZoerXuNi0, TrackZoerXuNi1;
+int Gi_260, Gi_261, Gi_268, Gi_269, Gi_272;
+int Gi_276 = 1, Gi_280;
+double Gd_284;
+double G_lots_290 = 0.02, G_lots_292 = 0.02, Gd_300 = 1.5;
+int Gi_306 = 7, Gi_307 = 4, Gi_308 = 20;
+double Gi_311 = 7, Gi_312 = 7, Gi_320 = 7, Gi_321 = 7, Gi_313 = 7;
+bool Gi_315;
+double Gi_316 = 2, Gi_318 = 2, Gi_319 = 2, Gi_317 = 10;
+double icustom0, icustom1, icustom2, icustom3, icustom4;
+double STOPLEVEL, LowPrice = 0, HighPrice = 10000;
+double Gd_320 = 0.0, Gd_328 = 0.0;
+int Day0 = -1, Gi_336 = 3;
+string G_comment_344 = "", Gsa_720[14];
+int OpenMode = 0, Gi_265;
+double HighPrice0, LowPrice0;
+bool Use_Time, Use_Zone, Use_Msg, BoolClose, Gi_310;
+int StartHour, StartMinit, EndHour, EndMinit, l_pod_110;
+double LotsAll, LotsC0, MinLot, MaxLot;
+double Gd_720[30], Gd_730[30], Gd_721[30], Gd_731[30];
+int Gi_720 = 0, Gi_721 = 0, Gi_309 = 0, Gi_322, Gi_323 = 0, Gi_324 = 0;
+double Gi_322_Step, Gi_322_StartProfit;
+bool TrackXuNi, OpenNew = true, OpenAdd0, OpenAdd1;
+double STTPPrice0 = 0, STTPPrice1 = 100000;
+int pruneCount[2] = {0, 0};   // 各方向已触发剪枝的次数，用于动态提高单数门槛
+
+
+// 趋势指标句柄（Heiken Ashi 或其他）
+int h_TrendIndicator = INVALID_HANDLE;
+int h_ADX = INVALID_HANDLE;   // 用于趋势强度判断的 ADX 句柄
+int h_SuperTrend = INVALID_HANDLE;   // 全局句柄
+ulong G_ticket_264;
+
+// 反转剪枝相关
+bool prunedBuy = false;
+bool prunedSell = false;
+ulong hedgeTicket = 0;
+int hedgeDirection = -1;
+double g_buyTakeProfit = 0;   // 多单统一止盈价
+double g_sellTakeProfit = 0;  // 空单统一止盈价
+
+// 持仓排序结构体
+struct SPOS {
+    ulong ticket;
+    datetime time;
+    double openPrice;
+    double volume;
+    double profit;
+};
+
+//+------------------------------------------------------------------+
+//| 前向声明                                                         |
+//+------------------------------------------------------------------+
+bool CheckTime();
+bool IsNewBar();
+bool GetAllowBuy();
+bool GetAllowSell();
+bool IsHeikenAshiBullish();
+bool IsHeikenAshiBearish();
+void UpdateLayerParameters(int direction, double &gapMult, double &retraceMult, double &multiplier);
+void ReversePrune(int direction);
+void CheckHardStopLoss();
+void SortPositions(SPOS &arr[], int count);
+bool ClosePositionsAsync(ulong &tickets[], int maxRetries=3);
+void O_Modify(int Ai_0);
+void O_Modify1(int Ai_0, double Ad_0);
+void CloseOrders(int A_cmd_0);
+void CountOrders();
+void CommentMsg();
+void DrawUI();
+void ButtonCreate(string Name, string txt1, string txt2, int XX, int YX, int XL, int YL, int WZ, color clr, color back_clr, color border_clr, bool ZHClr);
+void ObjectCreat0(string A_name_0, string A_text_8, double A_x_16, double A_y_24, color A_color_32);
+void ObjectCreat1(string Name, double Price0, color COLOR);
+void ObjectCreat2(string A_name_0, string A_text_8, double A_x_16, color A_color_32);
+void ObjectCreat3(string Name, double OBJPrice1, color COLOR);
+void ObjectCreat4(string Name, string Text, datetime OBJTime1, double OBJPrice1, color COLOR);
+void ShowArrow0(int A_cmd_0, int A_count_0);
+void ShowArrow1(int A_cmd_0, int A_count_0, datetime OpenTime);
+double CountL(int A_cmd_0);
+double CountLP(int A_cmd_0);
+void CheckPruneCondition();
+
+//+------------------------------------------------------------------+
+//| OnInit                                                           |
+//+------------------------------------------------------------------+
+int OnInit() {
+   /* if(AccountInfoInteger(ACCOUNT_LOGIN) != AUTHORIZED_ACCOUNT) {
+      Alert("此帐号未注册!");
+      return(INIT_FAILED);
+   }
+   if(TimeCurrent()>时间限制) {
+   Alert("使用时间过期");
+   return(INIT_FAILED);
+   }*/
+   // 创建 SuperTrend 指标句柄
+   if(启用趋势过滤 && 趋势指标选择 == TREND_SUPERTREND)
+   {
+      h_SuperTrend = iCustom(
+         _Symbol,                // 交易品种
+         趋势周期,               // 时间周期（你参数里的“趋势周期”，例如 PERIOD_M5）
+         "Supertrend",           // 编译后的文件名（无 .ex5）
+         "SPRTRND",              // IndicatorName 输入（第一个参数，可任意填）
+         SuperTrend_ATR倍数,     // ATRMultiplier，例如 2.0
+         SuperTrend_ATR周期,     // ATRPeriod，例如 18
+         1000,                   // ATRMaxBars，默认 1000
+         0                       // Shift，默认 0
+      );
+
+      if(h_SuperTrend == INVALID_HANDLE)
+      {
+         Print("错误：无法创建 SuperTrend 指标句柄，错误码 ", GetLastError());
+         return INIT_FAILED;
+      }
+   }
+   if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) {
+      Alert("严重错误：本EA只支持对冲(Hedging)账户！");
+      return(INIT_FAILED);
+   }
+   h_ADX = iADX(_Symbol, 趋势周期, ADX周期);   
+   if(h_ADX == INVALID_HANDLE) Print("ADX 句柄创建失败");
+
+   // 初始化趋势指标句柄（当前仅 Heiken Ashi，后续扩展）
+   if(启用趋势过滤) {
+      if(趋势指标选择 == TREND_HEIKENASHI) {
+         h_TrendIndicator = iCustom(_Symbol, 趋势周期, "Heiken Ashi");
+         if(h_TrendIndicator == INVALID_HANDLE) {
+            Print("Heiken Ashi 指标创建失败，错误码=", GetLastError());
+         }
+      }
+     
+      // 其他指标后续在此扩展
+   }
+
+   ArrayInitialize(Gd_720,0); ArrayInitialize(Gd_721,0);
+   ArrayInitialize(Gd_730,0); ArrayInitialize(Gd_731,0);
+   TrackXuNi = 启用虚拟下单;
+   Gi_269 = 多空方向; Use_Zone = 启用区间控制; Use_Msg = 显示图表信息; Gi_265 = 区间K线数;
+   G_lots_292 = 起始下单量; Gd_300 = 翻倍; Gi_306 = 显示浮亏单数; Gi_309 = 虚拟下单单数;
+   Gi_308 = 单向最大单数; Gi_307 = 顺势最大单数; Gi_311 = 逆势回调点数; Gi_310 = 启用顺势加码;
+   Gi_312 = 逆势加码间隔; Gi_320 = 逆势加码间隔递减; Gi_321 = 逆势加码间隔最小; Gi_313 = 顺势加码间隔;
+   Gi_315 = 显示止盈价格; Gi_317 = 顺势盈利点数; Gi_322 = (int)整体移动止损点数;
+   Gi_322_Step = 移动止损最小步长; Gi_322_StartProfit = 移动止损启动盈利点数;
+   Gi_316 = 逆势盈利点数; Gi_318 = 逆势盈利点数递减; Gi_319 = 逆势盈利点数最小;
+   Gd_320 = 总亏损平仓; Gd_328 = 总盈利平仓;
+   Gi_336 = 滑点; G_comment_344 = 定单注释;
+   Use_Time = 启用时间控制; StartHour = 开始小时; StartMinit = 开始分钟; EndHour = 结束小时; EndMinit = 结束分钟;
+
+   if(StringFind(G_comment_344,"_",0) >= 0) {
+      Alert("禁止注释带_符号");
+      ExpertRemove();
+      return(INIT_FAILED);
+   }
+   G_comment_344 = G_comment_344 + "_";
+   Gd_284 = MathPow(0.1, _Digits);
+   if (_Digits == 5 || _Digits == 3) Gi_276 = 10;
+   if (StringFind(_Symbol, "XAU", 0) >= 0 || StringFind(_Symbol, "GOLD", 0) >= 0) {
+      if (_Digits == 2) Gi_276 = 10;
+      if (_Digits == 3) Gi_276 = 100;
+   }
+
+   trade.SetExpertMagicNumber(MAGIC_MARTIN);
+   EventSetMillisecondTimer(300);
+   LowPrice = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   HighPrice = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   Day0 = (int)TimeCurrent();
+   STOPLEVEL = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   MinLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   MaxLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double lotstep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   Gi_280 = (int)MathRound((-MathLog(lotstep)) / 2.302585093);
+   return(INIT_SUCCEEDED);
+}
+//+------------------------------------------------------------------+
+//| OnDeinit                                                         |
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason) {
+   Comment("");
+   EventKillTimer();
+   ObjectsDeleteAll(0, -1, OBJ_LABEL);
+   ObjectsDeleteAll(0, "Button", 0, OBJ_BUTTON);
+   if(h_TrendIndicator != INVALID_HANDLE) IndicatorRelease(h_TrendIndicator);
+   if(h_ADX != INVALID_HANDLE) IndicatorRelease(h_ADX);
+   if(h_SuperTrend != INVALID_HANDLE)
+      IndicatorRelease(h_SuperTrend);
+}
+
+//+------------------------------------------------------------------+
+//| 界面绘制（保留原有按钮）                                         |
+//+------------------------------------------------------------------+
+void DrawUI() {
+   ButtonCreate("Button3","停止EA","停止EA",80,30,75,25,CORNER_RIGHT_LOWER,clrWhite,clrDarkOrange,clrOrange,false);
+   if(ObjectGetInteger(0,"Button3",OBJPROP_STATE)==1) { ExpertRemove(); return; }
+   ButtonCreate("Button4","暂停下单","正常下单",80,60,75,25,CORNER_RIGHT_LOWER,clrWhite,clrDarkOrange,clrOrange,false);
+   OpenNew = (ObjectGetInteger(0,"Button4",OBJPROP_STATE)!=1);
+   ButtonCreate("Button0","全部平仓","正在执行",80,90,75,25,CORNER_RIGHT_LOWER,clrWhite,clrRoyalBlue,clrDodgerBlue,false);
+   if(ObjectGetInteger(0,"Button0",OBJPROP_STATE)==1) { CloseOrders(POSITION_TYPE_BUY); CloseOrders(POSITION_TYPE_SELL); ObjectSetInteger(0,"Button0",OBJPROP_STATE,0); }
+   ButtonCreate("Button1","空单平仓","正在执行",80,120,75,25,CORNER_RIGHT_LOWER,clrWhite,clrFireBrick,clrRed,false);
+   if(ObjectGetInteger(0,"Button1",OBJPROP_STATE)==1) { CloseOrders(POSITION_TYPE_SELL); ObjectSetInteger(0,"Button1",OBJPROP_STATE,0); }
+   ButtonCreate("Button2","多单平仓","正在执行",80,150,75,25,CORNER_RIGHT_LOWER,clrWhite,clrForestGreen,clrLimeGreen,false);
+   if(ObjectGetInteger(0,"Button2",OBJPROP_STATE)==1) { CloseOrders(POSITION_TYPE_BUY); ObjectSetInteger(0,"Button2",OBJPROP_STATE,0); }
+   ButtonCreate("Button5","手工加空","正在执行",80,180,75,25,CORNER_RIGHT_LOWER,clrWhite,clrFireBrick,clrRed,false);
+   if(ObjectGetInteger(0,"Button5",OBJPROP_STATE)==1) { OpenAdd1 = true; ObjectSetInteger(0,"Button5",OBJPROP_STATE,0); }
+   ButtonCreate("Button6","手工加多","正在执行",80,210,75,25,CORNER_RIGHT_LOWER,clrWhite,clrForestGreen,clrLimeGreen,false);
+   if(ObjectGetInteger(0,"Button6",OBJPROP_STATE)==1) { OpenAdd0 = true; ObjectSetInteger(0,"Button6",OBJPROP_STATE,0); }
+}
+
+double OnTester() { DrawUI(); return(0); }
+void OnTimer() { DrawUI(); }
+
+//+------------------------------------------------------------------+
+//| 辅助函数                                                         |
+//+------------------------------------------------------------------+
+void SortPositions(SPOS &arr[], int count) {
+   for(int i=0;i<count-1;i++)
+      for(int j=0;j<count-i-1;j++)
+         if(arr[j].time > arr[j+1].time) { SPOS temp=arr[j]; arr[j]=arr[j+1]; arr[j+1]=temp; }
+}
+
+bool IsNewBar() {
+   static datetime lastBarTime = 0;
+   datetime curBarTime = iTime(_Symbol, PERIOD_CURRENT, 0);
+   if(curBarTime != lastBarTime) { lastBarTime = curBarTime; return true; }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| 趋势判断函数（统一接口，支持下拉框扩展）                         |
+//+------------------------------------------------------------------+
+bool IsHeikenAshiBullish() {
+   if(!启用趋势过滤) return true;
+   if(h_TrendIndicator == INVALID_HANDLE) return false;
+   int confirmBars = 趋势确认K线数;
+   if(confirmBars <= 0) confirmBars = 1;
+   for(int i=0; i<confirmBars; i++) {
+      double haClose[1], haOpen[1];
+      if(CopyBuffer(h_TrendIndicator, 3, i, 1, haClose) < 1) return false;
+      if(CopyBuffer(h_TrendIndicator, 0, i, 1, haOpen) < 1) return false;
+      if(haClose[0] <= haOpen[0]) return false;
+   }
+   return true;
+}
+
+bool IsHeikenAshiBearish() {
+   if(!启用趋势过滤) return true;
+   if(h_TrendIndicator == INVALID_HANDLE) return false;
+   int confirmBars = 趋势确认K线数;
+   if(confirmBars <= 0) confirmBars = 1;
+   for(int i=0; i<confirmBars; i++) {
+      double haClose[1], haOpen[1];
+      if(CopyBuffer(h_TrendIndicator, 3, i, 1, haClose) < 1) return false;
+      if(CopyBuffer(h_TrendIndicator, 0, i, 1, haOpen) < 1) return false;
+      if(haClose[0] >= haOpen[0]) return false;
+   }
+   return true;
+}
+//+------------------------------------------------------------------+
+//| SuperTrend 方向判断                                              |
+int GetSuperTrendDirection()
+{
+   if(h_SuperTrend == INVALID_HANDLE)
+      return 0;   // 无法获取方向，返回0表示无趋势
+
+   double dirBuffer[1];
+   // 缓冲区索引 2 存放方向：0 = 多头，1 = 空头（见源码 TrendDirection[i] = TrendColor[i];）
+   if(CopyBuffer(h_SuperTrend, 2, 0, 1, dirBuffer) < 1)
+   {
+      Print("SuperTrend 缓冲区读取失败");
+      return 0;
+   }
+
+   if(dirBuffer[0] == 0)       return 1;   // 多头
+   else if(dirBuffer[0] == 1)  return -1;  // 空头
+   else                        return 0;   // 未知
+}
+
+bool IsSuperTrendBullish() {
+   if(!启用趋势过滤) return true;
+   int dir = GetSuperTrendDirection();
+   return (dir > 0);
+}
+
+bool IsSuperTrendBearish() {
+   if(!启用趋势过滤) return true;
+   int dir = GetSuperTrendDirection();
+   return (dir < 0);
+}
+
+//+------------------------------------------------------------------+
+//| 返回 true 表示处于强多头趋势（趋势强度足够且方向向上）            |
+//+------------------------------------------------------------------+
+bool GetAllowBuy() {
+   if(!启用趋势过滤) return false;   // 未启用趋势过滤时，无强趋势，返回 false
+   // 1. 方向判断
+   bool bullish = false;
+   switch(趋势指标选择) {
+      case TREND_HEIKENASHI:  bullish = IsHeikenAshiBullish(); break;
+      case TREND_SUPERTREND:  bullish = IsSuperTrendBullish(); break;
+      default: return false;
+   }
+   if(!bullish) return false;
+   
+   // 2. 强度判断（ADX）
+   if(趋势强度阈值 <= 0) return true;   // 不限制强度
+   double adx[1];
+   if(h_ADX == INVALID_HANDLE || CopyBuffer(h_ADX, 0, 0, 1, adx) < 1) return true; // 获取失败则默认允许
+   return (adx[0] >= 趋势强度阈值);
+}
+
+//+------------------------------------------------------------------+
+//| 返回 true 表示处于强空头趋势（趋势强度足够且方向向下）            |
+//+------------------------------------------------------------------+
+bool GetAllowSell() {
+   if(!启用趋势过滤) return false;
+   bool bearish = false;
+   switch(趋势指标选择) {
+      case TREND_HEIKENASHI:  bearish = IsHeikenAshiBearish(); break;
+      case TREND_SUPERTREND:  bearish = IsSuperTrendBearish(); break;
+      default: return false;
+   }
+   if(!bearish) return false;
+   
+   if(趋势强度阈值 <= 0) return true;
+   double adx[1];
+   if(h_ADX == INVALID_HANDLE || CopyBuffer(h_ADX, 0, 0, 1, adx) < 1) return true;
+   return (adx[0] >= 趋势强度阈值);
+}
+//+------------------------------------------------------------------+
+//| 双指标共同确认：多头（HA看多 且 SuperTrend看多）                  |
+//+------------------------------------------------------------------+
+bool IsBothTrendBullish() {
+    return IsHeikenAshiBullish() && IsSuperTrendBullish();
+}
+
+//+------------------------------------------------------------------+
+//| 双指标共同确认：空头（HA看空 且 SuperTrend看空）                  |
+//+------------------------------------------------------------------+
+bool IsBothTrendBearish() {
+    return IsHeikenAshiBearish() && IsSuperTrendBearish();
+}
+//+------------------------------------------------------------------+
+//| 分层参数调整                                                     |
+//+------------------------------------------------------------------+
+void UpdateLayerParameters(int direction, double &gapMult, double &retraceMult, double &multiplier) {
+   // 分层参数已删除，全部使用固定值
+   gapMult = 1.0;                // 加仓间隔不乘系数（仍可使用递减逻辑）
+   retraceMult = 1.0;            // 回调点数不乘系数（动态由ADX决定）
+   multiplier = 翻倍;            // 直接使用输入参数的翻倍系数
+}
+//+------------------------------------------------------------------+
+//| 根据 ADX 动态计算实际回调点数                                      |
+//+------------------------------------------------------------------+
+double GetDynamicRetracePoints() {
+   double baseRetrace = 逆势回调点数;
+   if(动态回调强度 <= 0) return baseRetrace;
+   
+   double adx[1];
+   if(h_ADX == INVALID_HANDLE || CopyBuffer(h_ADX, 0, 0, 1, adx) != 1)
+      return baseRetrace;
+   
+   double adxValue = adx[0];
+   if(adxValue <= 25.0) return baseRetrace;
+   
+   double extra = (adxValue - 25.0) * 动态回调强度;
+   double retrace = baseRetrace + extra;
+   if(动态回调最大点数 > 0 && retrace > 动态回调最大点数)
+      retrace = 动态回调最大点数;
+         // 添加日志（每根K线打印一次，避免刷屏）
+   static datetime lastLog = 0;
+   if(TimeCurrent() - lastLog >= 300) {
+      lastLog = TimeCurrent();
+      Print("ADX=", adxValue, " 动态回调点数=", retrace);
+   }
+   return retrace;
+}
+
+//+------------------------------------------------------------------+
+//| 硬止损检查                                                       |
+//+------------------------------------------------------------------+
+void CheckHardStopLoss() {
+   if(!启用硬止损) return;
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(equity <= 0) return;
+   double maxLoss = equity * 硬止损比例 / 100.0;
+   if(Gd_216 < 0 && -Gd_216 > maxLoss) {
+      Print("多单浮亏超硬止损，平掉所有多单");
+      CloseOrders(POSITION_TYPE_BUY);
+   }
+   if(Gd_218 < 0 && -Gd_218 > maxLoss) {
+      Print("空单浮亏超硬止损，平掉所有空单");
+      CloseOrders(POSITION_TYPE_SELL);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| 异步平仓（带重试）                                               |
+//+------------------------------------------------------------------+
+bool ClosePositionsAsync(ulong &tickets[], int maxRetries=3) {
+   int total = ArraySize(tickets);
+   if(total == 0) return true;
+   for(int retry=0; retry<maxRetries; retry++) {
+      bool allClosed = true;
+      for(int i=0; i<total; i++) {
+         if(tickets[i]==0) continue;
+         if(PositionSelectByTicket(tickets[i])) {
+            if(!trade.PositionClose(tickets[i], Gi_336*Gi_276)) {
+               allClosed = false;
+               Print("平仓失败 ticket=", tickets[i], " 错误=", GetLastError());
+               Sleep(50);
+            } else {
+               tickets[i] = 0;
+            }
+         } else {
+            tickets[i] = 0;
+         }
+      }
+      if(allClosed) return true;
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| 核心：反转剪枝函数（已修复：独立魔术号、保留止损）               |
+//+------------------------------------------------------------------+
+
+void ReversePrune(int direction) {
+   // direction: 0 = 多转空（剪多单），1 = 空转多（剪空单）
+   if(!启用反转剪枝) return;
+   
+   // 缺陷1修复：如果已有有效对冲单，禁止重复开仓
+   if(hedgeTicket != 0 && PositionSelectByTicket(hedgeTicket)) return;
+   
+   // 确定需要剪枝的马丁单类型
+   ENUM_POSITION_TYPE martinType = (direction == 0) ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+   int totalCount = 0;
+   double totalLots = 0;
+   
+   // 统计该方向马丁单的总数和总手数
+   for(int i = 0; i < PositionsTotal(); i++) {
+      ulong ticket = PositionGetTicket(i);
+      if(PositionSelectByTicket(ticket) &&
+         PositionGetString(POSITION_SYMBOL) == _Symbol &&
+         PositionGetInteger(POSITION_MAGIC) == MAGIC_MARTIN &&
+         PositionGetInteger(POSITION_TYPE) == martinType) {
+         totalCount++;
+         totalLots += PositionGetDouble(POSITION_VOLUME);
+      }
+   }
+   if(totalCount ==0) return;
+   // 统计该方向马丁单的总浮亏（美元）
+   double totalLossUSD = 0;
+   for(int i = 0; i < PositionsTotal(); i++) {
+      ulong ticket = PositionGetTicket(i);
+      if(PositionSelectByTicket(ticket) &&
+         PositionGetString(POSITION_SYMBOL) == _Symbol &&
+         PositionGetInteger(POSITION_MAGIC) == MAGIC_MARTIN &&
+         PositionGetInteger(POSITION_TYPE) == martinType) {
+         totalLossUSD += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      }
+   }
+
+   
+   // 对冲单手数 = 总手数 × 反转剪枝手数系数
+   double hedgeLots = NormalizeDouble(totalLots * 反转剪枝手数系数, Gi_280);
+   hedgeLots = MathMax(MinLot, MathMin(hedgeLots, MaxLot));
+   
+   // 确定对冲单方向
+   ENUM_POSITION_TYPE hedgeType = (direction == 0) ? POSITION_TYPE_SELL : POSITION_TYPE_BUY;
+   double price = (hedgeType == POSITION_TYPE_BUY) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   
+   // 计算带点差补偿的止损价
+   double spread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+   double slPrice = 0;
+   if(direction == 0) { // 多转空：对冲单为空单，止损价 = 多单统一止盈价 + 点差
+      if(g_buyTakeProfit == 0) { Print("错误：多单统一止盈价未初始化"); return; }
+      slPrice = g_buyTakeProfit;
+   } else { // 空转多：对冲单为多单，止损价 = 空单统一止盈价 - 点差
+      if(g_sellTakeProfit == 0) { Print("错误：空单统一止盈价未初始化"); return; }
+      slPrice = g_sellTakeProfit;
+   }
+   
+   // 检查止损价是否满足平台最小距离要求
+   double stopLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   if(hedgeType == POSITION_TYPE_SELL) {
+      if(slPrice - price < stopLevel) slPrice = price + stopLevel;
+   } else {
+      if(price - slPrice < stopLevel) slPrice = price - stopLevel;
+   }
+   
+   // 开对冲单（独立魔术号）
+   trade.SetExpertMagicNumber(MAGIC_HEDGE);
+   trade.SetDeviationInPoints(Gi_336 * Gi_276);
+   bool opened = false;
+   if(hedgeType == POSITION_TYPE_BUY)
+      opened = trade.Buy(hedgeLots, _Symbol, price, slPrice, 0, "HedgePrune");
+   else
+      opened = trade.Sell(hedgeLots, _Symbol, price, slPrice, 0, "HedgePrune");
+   trade.SetExpertMagicNumber(MAGIC_MARTIN);
+   
+   if(!opened) {
+      Print("反转剪枝开仓失败，错误=", GetLastError());
+      return;
+   }
+   pruneCount[direction]++;
+   hedgeTicket = trade.ResultOrder();
+   hedgeDirection = direction;      // 记录需要剪枝的方向
+   if(direction == 0) prunedBuy = true;
+   else prunedSell = true;
+   
+   Print("反转剪枝启动：方向=", direction==0?"多转空":"空转多",
+         " 马丁单总数=", totalCount, " 对冲单手数=", hedgeLots, " 止损价=", slPrice, "当前浮亏=", totalLossUSD);
+}
+//+------------------------------------------------------------------+
+//| 检查反转剪枝条件并执行（保留最新单，贪心剪剩余亏损单）           |
+//+------------------------------------------------------------------+
+void CheckPruneCondition() {
+   if(hedgeTicket == 0) return;
+   
+   if(!PositionSelectByTicket(hedgeTicket)) {
+      Print("[剪枝] 对冲单已消失，取消剪枝标志");
+      if(hedgeDirection == 0) prunedBuy = false;
+      else prunedSell = false;
+      hedgeTicket = 0;
+      return;
+   }
+
+   // 计算对冲单的净盈利（美元，已含库存费）
+   double hedgeProfitUSD = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+   if(hedgeProfitUSD <= 0) return;  // 未盈利，等待
+
+   // 确定被对冲的马丁单方向
+   ENUM_POSITION_TYPE martinType = (hedgeDirection == 0) ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+
+   // 1. 收集该方向所有亏损马丁单（结构体）
+   struct MartinOrder {
+      ulong ticket;
+      datetime time;
+      double lossUSD;   // 亏损金额（正数）
+      double volume;
+   };
+   MartinOrder orders[];
+   int total = 0;
+   datetime latestTime = 0;
+   int latestIdx = -1;   // 最新单在数组中的索引
+
+   for(int i = 0; i < PositionsTotal(); i++) {
+      ulong ticket = PositionGetTicket(i);
+      if(!PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != MAGIC_MARTIN) continue;
+      if(PositionGetInteger(POSITION_TYPE) != martinType) continue;
+      
+      double profit = PositionGetDouble(POSITION_PROFIT);
+      if(profit >= 0) continue;   // 只处理亏损单
+      
+      double loss = -profit;
+      datetime openTime = (datetime)PositionGetInteger(POSITION_TIME);
+
+      ArrayResize(orders, total+1);
+      orders[total].ticket = ticket;
+      orders[total].time = openTime;
+      orders[total].lossUSD = loss;
+      orders[total].volume = PositionGetDouble(POSITION_VOLUME);
+      
+      // 记录最新单
+      if(openTime > latestTime) {
+         latestTime = openTime;
+         latestIdx = total;
+      }
+      total++;
+   }
+
+   if(total == 0) {
+      // 没有亏损单了，直接平掉对冲单
+      trade.PositionClose(hedgeTicket, Gi_336 * Gi_276);
+      hedgeTicket = 0;
+      if(hedgeDirection == 0) prunedBuy = false;
+      else prunedSell = false;
+      return;
+   }
+
+   // 2. 移除最新单（保留不剪）
+   MartinOrder keepOrder;
+   bool hasLatest = false;
+   if(latestIdx >= 0) {
+      keepOrder = orders[latestIdx];   // 暂存
+      // 将最后一个元素移到 latestIdx 位置，并缩减数组
+      orders[latestIdx] = orders[total-1];
+      total--;
+      hasLatest = true;
+   }
+
+      // 如果移除后无单可剪（即除了最新单无其他亏损单）
+   if(total == 0) {
+      // 例外：如果对冲盈利能够覆盖最新单 + 盈余，则剪掉最新单（避免死锁）
+      double surplusUSD = 反转剪枝触发盈利点数;
+      if(hasLatest && keepOrder.lossUSD*对冲单盈利覆盖最新马丁单亏损比例 <= hedgeProfitUSD - surplusUSD) {
+         Print("[剪枝贪心] 仅剩最新单可剪，对冲盈利$", hedgeProfitUSD, 
+               " 覆盖最新单亏损$", keepOrder.lossUSD, " 执行剪枝");
+         if(PositionSelectByTicket(keepOrder.ticket))
+            trade.PositionClose(keepOrder.ticket, Gi_336 * Gi_276);
+         trade.PositionClose(hedgeTicket, Gi_336 * Gi_276);
+         hedgeTicket = 0;
+         if(hedgeDirection == 0) prunedBuy = false;
+         else prunedSell = false;
+      }
+      return; // 无论是否执行例外处理，都返回
+   }
+
+   // 3. 按亏损额从小到大排序（贪心覆盖）
+   for(int i = 0; i < total-1; i++)
+      for(int j = i+1; j < total; j++)
+         if(orders[i].lossUSD > orders[j].lossUSD) {
+            MartinOrder tmp = orders[i];
+            orders[i] = orders[j];
+            orders[j] = tmp;
+         }
+
+   // 4. 贪心选择：累加亏损直到超过对冲盈利减去盈余
+   double surplusUSD = 反转剪枝触发盈利点数;  // 盈余（参数原为点数，此处作美元用，建议输入美元）
+   double accumulatedLoss = 0;
+   int cutCount = 0;  // 实际可剪的单数
+   for(int i = 0; i < total; i++) {
+      if(accumulatedLoss + orders[i].lossUSD <= hedgeProfitUSD - surplusUSD) {
+         accumulatedLoss += orders[i].lossUSD;
+         cutCount++;
+      } else {
+         break;
+      }
+   }
+
+   if(cutCount == 0) {
+      // 无法覆盖任何一单，等待
+      static datetime _lastPrintCover = 0;
+      if(TimeCurrent() - _lastPrintCover >= 300) {
+         _lastPrintCover = TimeCurrent();
+         Print("[剪枝贪心] 对冲盈利$", hedgeProfitUSD, " 不足以覆盖最小亏损单$", orders[0].lossUSD);
+      }
+      return;
+   }
+
+   // 5. 执行剪枝：平掉选中的马丁单，再全平对冲单
+   static datetime _lastPrintPruneOK = 0;
+   if(TimeCurrent() - _lastPrintPruneOK >= 300) {
+      _lastPrintPruneOK = TimeCurrent();
+      Print("[剪枝贪心] 对冲盈利$", hedgeProfitUSD, " 剪掉", cutCount, "单，总亏损$", accumulatedLoss, 
+            " 保留最新单#", (hasLatest ? keepOrder.ticket : 0));
+   }
+   for(int i = 0; i < cutCount; i++) {
+      if(PositionSelectByTicket(orders[i].ticket))
+         trade.PositionClose(orders[i].ticket, Gi_336 * Gi_276);
+   }
+
+   //▲▲▲ 改为 ▲▲▲
+   static datetime _lastHedgeCloseLog = 0;
+   if(trade.PositionClose(hedgeTicket, Gi_336 * Gi_276)) {
+      if(!PositionSelectByTicket(hedgeTicket)) {
+         hedgeTicket = 0;
+         if(hedgeDirection == 0) prunedBuy = false;
+         else prunedSell = false;
+         if(TimeCurrent() - _lastHedgeCloseLog >= 300) {
+            _lastHedgeCloseLog = TimeCurrent();
+            Print("[对冲成功] 剪枝完成，对冲单已平仓");
+         }
+      } else {
+         if(TimeCurrent() - _lastHedgeCloseLog >= 300) {
+            _lastHedgeCloseLog = TimeCurrent();
+            Print("[对冲警告] 平仓返回成功但持仓仍存在，保留标志");
+         }
+      }
+   } else {
+      if(TimeCurrent() - _lastHedgeCloseLog >= 300) {
+         _lastHedgeCloseLog = TimeCurrent();
+         Print("[对冲失败] 平仓请求失败，ticket=", hedgeTicket, " 下个tick重试");
+      }
+   }
+}
+//+------------------------------------------------------------------+
+//| 原有辅助函数（增加魔术号过滤）                                   |
+//+------------------------------------------------------------------+
+void O_Modify(int Ai_0) {
+   double tp_price=0, bid=SymbolInfoDouble(_Symbol,SYMBOL_BID), ask=SymbolInfoDouble(_Symbol,SYMBOL_ASK), stoplevel=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
+   if(Ai_0==0) {
+      int totalCount=Gi_268;
+      if(totalCount==1) tp_price=Gd_168 + 首单固定止盈点数 * Gi_276 * Gd_284;
+      else if(totalCount>1) { double tpPoints=MathMax(Gi_319, Gi_316 - Gi_318*(totalCount-1)); tp_price=Gd_168 + tpPoints * Gi_276 * Gd_284; }
+      if(tp_price-bid<=stoplevel) return;
+      g_buyTakeProfit = tp_price;
+      for(int i=PositionsTotal()-1;i>=0;i--) {
+         ulong ticket=PositionGetTicket(i);
+         if(PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==MAGIC_MARTIN && PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY) {
+            if(MathAbs(PositionGetDouble(POSITION_TP)-tp_price)>_Point) trade.PositionModify(ticket, PositionGetDouble(POSITION_SL), tp_price);
+         }
+      }
+     // === 更新对冲空单的止损 ===
+      if(hedgeTicket != 0 && hedgeDirection == 0) {  // 多转空，对冲单是空单
+         double newSL = g_buyTakeProfit + SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+         double slAskDistance = (newSL - ask) / _Point;  // 空单止损必须在卖价之上
+         if(slAskDistance < stoplevel) newSL = ask + stoplevel * _Point;
+         if(PositionSelectByTicket(hedgeTicket)) {
+            double curSL = PositionGetDouble(POSITION_SL);
+            if(MathAbs(curSL - newSL) > _Point)
+               trade.PositionModify(hedgeTicket, newSL, PositionGetDouble(POSITION_TP));
+         }
+      }
+   }
+   if(Ai_0==1) {
+      int totalCount=Gi_272;
+      if(totalCount==1) tp_price=Gd_176 - 首单固定止盈点数 * Gi_276 * Gd_284;
+      else if(totalCount>1) { double tpPoints=MathMax(Gi_319, Gi_316 - Gi_318*(totalCount-1)); tp_price=Gd_176 - tpPoints * Gi_276 * Gd_284; }
+      if(ask-tp_price<=stoplevel) return;
+      g_sellTakeProfit = tp_price;
+      for(int i=PositionsTotal()-1;i>=0;i--) {
+         ulong ticket=PositionGetTicket(i);
+         if(PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==MAGIC_MARTIN && PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_SELL) {
+            if(MathAbs(PositionGetDouble(POSITION_TP)-tp_price)>_Point) trade.PositionModify(ticket, PositionGetDouble(POSITION_SL), tp_price);
+         }
+      }
+    // === 更新对冲多单的止损 ===
+      if(hedgeTicket != 0 && hedgeDirection == 1) {  // 空转多，对冲单是多单
+         double newSL = g_sellTakeProfit - SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+         double slBidDistance = (bid - newSL) / _Point;  // 多单止损必须在买价之下
+         if(slBidDistance < stoplevel) newSL = bid - stoplevel * _Point;
+         if(PositionSelectByTicket(hedgeTicket)) {
+            double curSL = PositionGetDouble(POSITION_SL);
+            if(MathAbs(curSL - newSL) > _Point)
+               trade.PositionModify(hedgeTicket, newSL, PositionGetDouble(POSITION_TP));
+         }
+      }
+   }
+}
+void O_Modify1(int Ai_0, double Ad_0) {
+   for(int i=PositionsTotal()-1;i>=0;i--) {
+      ulong ticket=PositionGetTicket(i);
+      if(PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==MAGIC_MARTIN) {
+         double sl=PositionGetDouble(POSITION_SL), tp=PositionGetDouble(POSITION_TP);
+         if(Ai_0==0 && PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY && sl<Ad_0) { if(MathAbs(sl-Ad_0)>_Point) trade.PositionModify(ticket, Ad_0, tp); }
+         if(Ai_0==1 && PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_SELL && (sl==0 || sl>Ad_0)) { if(MathAbs(sl-Ad_0)>_Point) trade.PositionModify(ticket, Ad_0, tp); }
+      }
+   }
+}
+
+bool CheckTime() {
+   if(!Use_Time) return true;
+   datetime Time10=TimeLocal(); MqlDateTime dt; TimeToStruct(Time10,dt);
+   string dateStr=StringFormat("%04d.%02d.%02d", dt.year, dt.mon, dt.day);
+   datetime StartTime1=StringToTime(dateStr+" "+IntegerToString(StartHour)+":"+IntegerToString(StartMinit));
+   datetime EndTime1=StringToTime(dateStr+" "+IntegerToString(EndHour)+":"+IntegerToString(EndMinit));
+   if(StartTime1<EndTime1 && Time10>StartTime1 && Time10<EndTime1) return true;
+   if(StartTime1>EndTime1 && (Time10>StartTime1 || Time10<EndTime1)) return true;
+   return false;
+}
+
+void ShowArrow0(int A_cmd_0, int A_count_0) {
+   string name,Type; int Gi_325,Arrow; color Color;
+   double OpenPrice,Ask=SymbolInfoDouble(_Symbol,SYMBOL_ASK),Bid=SymbolInfoDouble(_Symbol,SYMBOL_BID);
+   double OrderLots0=MathMin(G_lots_290, NormalizeDouble(G_lots_292*MathPow(Gd_300,A_count_0),4));
+   if(A_cmd_0==0) { Arrow=1; Color=clrBlue; Type="buy"; OpenPrice=Ask; Gi_325=Gi_323; }
+   else if(A_cmd_0==1) { Arrow=2; Color=clrRed; Type="sell"; OpenPrice=Bid; Gi_325=Gi_324; } else return;
+   name="#"+IntegerToString(Gi_325)+" "+Type+" "+DoubleToString(OrderLots0,4)+" "+_Symbol+" at "+DoubleToString(OpenPrice,_Digits);
+   ObjectCreate(0,name,OBJ_ARROW,0,TimeCurrent(),OpenPrice);
+   ObjectSetInteger(0,name,OBJPROP_ARROWCODE,Arrow); ObjectSetInteger(0,name,OBJPROP_COLOR,Color);
+}
+
+void ShowArrow1(int A_cmd_0, int A_count_0, datetime OpenTime) {
+   string name,Type; color Color; double OpenPrice,ClosePrice;
+   int Gi_325;
+   double OrderLots0=MathMin(G_lots_290, NormalizeDouble(G_lots_292*MathPow(Gd_300,A_count_0),4));
+   if(A_cmd_0==0) { Color=clrBlue; Type="buy"; OpenPrice=Gd_730[A_count_0]; ClosePrice=SymbolInfoDouble(_Symbol,SYMBOL_BID); Gi_325=Gi_323; }
+   else if(A_cmd_0==1) { Color=clrRed; Type="sell"; OpenPrice=Gd_731[A_count_0]; ClosePrice=SymbolInfoDouble(_Symbol,SYMBOL_ASK); Gi_325=Gi_324; } else return;
+   name="#"+IntegerToString(Gi_325-A_count_0)+" "+Type+" "+DoubleToString(OrderLots0,4)+" "+_Symbol+" at "+DoubleToString(OpenPrice,_Digits)+" close at "+DoubleToString(ClosePrice,_Digits);
+   ObjectCreate(0,name,OBJ_ARROW,0,TimeCurrent(),ClosePrice);
+   ObjectSetInteger(0,name,OBJPROP_ARROWCODE,3); ObjectSetInteger(0,name,OBJPROP_COLOR,clrGoldenrod);
+   name="#"+IntegerToString(Gi_325-A_count_0)+" "+Type+" "+DoubleToString(OpenPrice,_Digits)+" -> "+DoubleToString(ClosePrice,_Digits)+" Lots = "+DoubleToString(OrderLots0,4);
+   ObjectCreate(0,name,OBJ_TREND,0,OpenTime,OpenPrice,TimeCurrent(),ClosePrice);
+   ObjectSetInteger(0,name,OBJPROP_STYLE,STYLE_DOT); ObjectSetInteger(0,name,OBJPROP_WIDTH,1);
+   ObjectSetInteger(0,name,OBJPROP_RAY,false); ObjectSetInteger(0,name,OBJPROP_COLOR,Color);
+}
+
+//+------------------------------------------------------------------+
+//| 平仓函数（严格过滤魔术号，只平 MAGIC_MARTIN）                     |
+//+------------------------------------------------------------------+
+void CloseOrders(int A_cmd_0) {
+   string NameObject;
+   if(A_cmd_0==POSITION_TYPE_BUY) {
+      Gi_720=0;
+      for(int i=ObjectsTotal(0)-1;i>=0;i--) {
+         NameObject=ObjectName(0,i);
+         if(StringFind(NameObject,"xxxxxxx0",0)>=0) {
+            datetime objTime=(datetime)ObjectGetInteger(0,NameObject,OBJPROP_TIME,0);
+            ShowArrow1(0,(int)StringToInteger(StringSubstr(NameObject,8)),objTime);
+         }
+      }
+      ArrayInitialize(Gd_720,0); ArrayInitialize(Gd_730,0);
+      ObjectsDeleteAll(0,"xxxxxxx0",0,OBJ_HLINE); ObjectsDeleteAll(0,"xxxxxxx2",0,OBJ_TEXT);
+   }
+   if(A_cmd_0==POSITION_TYPE_SELL) {
+      Gi_721=0;
+      for(int i=ObjectsTotal(0)-1;i>=0;i--) {
+         NameObject=ObjectName(0,i);
+         if(StringFind(NameObject,"xxxxxxx1",0)>=0) {
+            datetime objTime=(datetime)ObjectGetInteger(0,NameObject,OBJPROP_TIME,0);
+            ShowArrow1(1,(int)StringToInteger(StringSubstr(NameObject,8)),objTime);
+         }
+      }
+      ArrayInitialize(Gd_721,0); ArrayInitialize(Gd_731,0);
+      ObjectsDeleteAll(0,"xxxxxxx1",0,OBJ_HLINE); ObjectsDeleteAll(0,"xxxxxxx3",0,OBJ_TEXT);
+   }
+   BoolClose=true;
+   for(int i=PositionsTotal()-1;i>=0;i--) {
+      ulong ticket=PositionGetTicket(i);
+      if(PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==MAGIC_MARTIN) {
+         if((A_cmd_0==POSITION_TYPE_BUY && PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY) ||
+            (A_cmd_0==POSITION_TYPE_SELL && PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_SELL))
+            trade.PositionClose(ticket, Gi_336*Gi_276);
+      }
+   }
+}
+
+double CountL(int A_cmd_0) {
+   double awefwpijo=0;
+   if(A_cmd_0==0) for(int i=0;i<30;i++) { if(Gd_720[i]==0) break; awefwpijo+=Gd_720[i]; }
+   if(A_cmd_0==1) for(int i=0;i<30;i++) { if(Gd_721[i]==0) break; awefwpijo+=Gd_721[i]; }
+   return awefwpijo;
+}
+
+double CountLP(int A_cmd_0) {
+   double awefwpijo=0;
+   if(A_cmd_0==0) for(int i=0;i<30;i++) { if(Gd_720[i]==0) break; awefwpijo+=Gd_720[i]*Gd_730[i]; }
+   if(A_cmd_0==1) for(int i=0;i<30;i++) { if(Gd_721[i]==0) break; awefwpijo+=Gd_721[i]*Gd_731[i]; }
+   return awefwpijo;
+}
+
+void CountOrders() {
+   double Ask=SymbolInfoDouble(_Symbol,SYMBOL_ASK), Bid=SymbolInfoDouble(_Symbol,SYMBOL_BID), tickValue=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE);
+   Gd_184=CountL(0); Gd_192=CountL(1);
+   Gd_200=CountLP(0); Gd_208=CountLP(1);
+   Gi_260=0; Gi_261=0; Gd_216=0; Gd_218=0;
+   if(Gd_184>0) Gd_216=Gd_184*(Bid-(Gd_200/Gd_184))*tickValue;
+   if(Gd_192>0) Gd_218=Gd_192*((Gd_208/Gd_192)-Ask)*tickValue;
+   G_order_open_price_150=(Gi_720>0)?Gd_730[Gi_720-1]:0; G_order_open_price_151=0;
+   G_order_open_price_158=(Gi_721>0)?Gd_731[Gi_721-1]:0; G_order_open_price_159=0;
+   G_order_open_price_152=10000; G_order_open_price_153=0;
+   if(Gd_184>0) { G_order_open_price_152=MathMin(Gd_730[0],Gd_730[Gi_720-1]); G_order_open_price_153=MathMax(Gd_730[0],Gd_730[Gi_720-1]); }
+   G_order_open_price_160=0; G_order_open_price_161=10000;
+   if(Gd_192>0) { G_order_open_price_160=MathMax(Gd_731[0],Gd_731[Gi_721-1]); G_order_open_price_161=MathMin(Gd_731[0],Gd_731[Gi_721-1]); }
+   Gd_168=0; Gd_176=0;
+   SPOS buys[], sells[];
+   int bCount=0, sCount=0;
+   for(int i=0;i<PositionsTotal();i++) {
+      ulong ticket=PositionGetTicket(i);
+      if(PositionSelectByTicket(ticket) && PositionGetString(POSITION_SYMBOL)==_Symbol && PositionGetInteger(POSITION_MAGIC)==MAGIC_MARTIN) {
+         if(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY) {
+            ArrayResize(buys,bCount+1);
+            buys[bCount].ticket=ticket; buys[bCount].time=(datetime)PositionGetInteger(POSITION_TIME);
+            buys[bCount].openPrice=PositionGetDouble(POSITION_PRICE_OPEN); buys[bCount].volume=PositionGetDouble(POSITION_VOLUME);
+            buys[bCount].profit=PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP); bCount++;
+         } else if(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_SELL) {
+            ArrayResize(sells,sCount+1);
+            sells[sCount].ticket=ticket; sells[sCount].time=(datetime)PositionGetInteger(POSITION_TIME);
+            sells[sCount].openPrice=PositionGetDouble(POSITION_PRICE_OPEN); sells[sCount].volume=PositionGetDouble(POSITION_VOLUME);
+            sells[sCount].profit=PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP); sCount++;
+         }
+      }
+   }
+   SortPositions(buys,bCount); SortPositions(sells,sCount);
+   Gi_268=Gi_720;
+   for(int i=0;i<bCount;i++) {
+      Gi_268++; Gi_260++;
+      Gd_184+=buys[i].volume; Gd_200+=buys[i].openPrice*buys[i].volume; Gd_216+=buys[i].profit;
+      G_order_open_price_150=buys[i].openPrice; G_order_open_price_151=0;
+      G_order_open_price_152=MathMin(G_order_open_price_152,buys[i].openPrice);
+      G_order_open_price_153=MathMax(G_order_open_price_153,buys[i].openPrice);
+   }
+   Gi_272=Gi_721;
+   for(int i=0;i<sCount;i++) {
+      Gi_272++; Gi_261++;
+      Gd_192+=sells[i].volume; Gd_208+=sells[i].openPrice*sells[i].volume; Gd_218+=sells[i].profit;
+      G_order_open_price_158=sells[i].openPrice; G_order_open_price_159=0;
+      G_order_open_price_160=MathMax(G_order_open_price_160,sells[i].openPrice);
+      G_order_open_price_161=MathMin(G_order_open_price_161,sells[i].openPrice);
+   }
+   if(Gi_268==0 && TrackZoer0) { TrackZoer0=false; LowPrice=Ask; if(Gd_217<-1) { ObjectCreat2("xxxxx"+IntegerToString(TimeCurrent()),DoubleToString(Gd_217,0),iHigh(_Symbol,PERIOD_CURRENT,0)+50*_Point,clrYellow); Gd_217=0; } }
+   if(Gi_272==0 && TrackZoer1) { TrackZoer1=false; HighPrice=Bid; if(Gd_219<-1) { ObjectCreat2("xxxxx"+IntegerToString(TimeCurrent()),DoubleToString(Gd_219,0),iLow(_Symbol,PERIOD_CURRENT,0)-50*_Point,clrYellow); Gd_219=0; } }
+   if(Gi_260>0) TrackZoerXuNi0=true; if(Gi_261>0) TrackZoerXuNi1=true;
+   if(Gi_260==0 && TrackZoerXuNi0) { CloseOrders(POSITION_TYPE_BUY); TrackZoerXuNi0=false; }
+   if(Gi_261==0 && TrackZoerXuNi1) { CloseOrders(POSITION_TYPE_SELL); TrackZoerXuNi1=false; }
+   if(Gi_268>0) TrackZoer0=true; if(Gi_272>0) TrackZoer1=true;
+   if(Gi_268>=Gi_306 && Gd_216<Gd_217) Gd_217=Gd_216;
+   if(Gi_272>=Gi_306 && Gd_218<Gd_219) Gd_219=Gd_218;
+   if(Gd_184>0.0) Gd_168=NormalizeDouble(Gd_200/Gd_184,_Digits);
+   if(Gd_192>0.0) Gd_176=NormalizeDouble(Gd_208/Gd_192,_Digits);
+   // 重置反转剪枝标志（当方向无订单时）
+   if(Gi_268 == 0) { prunedBuy = false; pruneCount[0] = 0; }
+   if(Gi_272 == 0) { prunedSell = false; pruneCount[1] = 0; }
+}
+
+void CommentMsg() {
+   Gsa_720[0]="平台杠杆:1:"+IntegerToString(AccountInfoInteger(ACCOUNT_LEVERAGE))+" 过期时间:"+TimeToString(时间限制,TIME_DATE);
+   Gsa_720[1]="强平比例:"+DoubleToString(AccountInfoDouble(ACCOUNT_MARGIN_SO_SO),0)+"%";
+   Gsa_720[2]="--------------";
+   Gsa_720[3]="多单单数:"+IntegerToString(Gi_268);
+   Gsa_720[4]="多单手数:"+DoubleToString(Gd_184,2);
+   Gsa_720[5]="多单盈亏:"+DoubleToString(Gd_216,2);
+   Gsa_720[6]="--------------";
+   Gsa_720[7]="空单单数:"+IntegerToString(Gi_272);
+   Gsa_720[8]="空单手数:"+DoubleToString(Gd_192,2);
+   Gsa_720[9]="空单盈亏:"+DoubleToString(Gd_218,2);
+   Gsa_720[10]="--------------";
+   Gsa_720[11]="净下单量:"+DoubleToString(Gd_184-Gd_192,2);
+   Gsa_720[12]="浮动盈亏:"+DoubleToString(Gd_216+Gd_218,2);
+   Gsa_720[13]="反转剪枝:"+((hedgeTicket!=0)?"激活":"待机");
+   for(int i=0;i<14;i++) ObjectCreat0("xxxxxx"+IntegerToString(i),Gsa_720[i],10,15+19*i,clrYellow);
+}
+
+void ObjectCreat0(string A_name_0, string A_text_8, double A_x_16, double A_y_24, color A_color_32) {
+   if(ObjectFind(0,A_name_0)>=0) { ObjectSetString(0,A_name_0,OBJPROP_TEXT,A_text_8); ObjectSetInteger(0,A_name_0,OBJPROP_COLOR,A_color_32); return; }
+   ObjectCreate(0,A_name_0,OBJ_LABEL,0,0,0); ObjectSetInteger(0,A_name_0,OBJPROP_XDISTANCE,(int)A_x_16); ObjectSetInteger(0,A_name_0,OBJPROP_YDISTANCE,(int)A_y_24);
+   ObjectSetInteger(0,A_name_0,OBJPROP_COLOR,A_color_32); ObjectSetString(0,A_name_0,OBJPROP_TEXT,A_text_8); ObjectSetInteger(0,A_name_0,OBJPROP_FONTSIZE,14); ObjectSetString(0,A_name_0,OBJPROP_FONT,"微软雅黑"); ObjectSetInteger(0,A_name_0,OBJPROP_CORNER,CORNER_LEFT_UPPER);
+}
+
+void ObjectCreat1(string Name, double Price0, color COLOR) {
+   if(ObjectFind(0,Name)>=0) ObjectSetDouble(0,Name,OBJPROP_PRICE,0,Price0);
+   else { ObjectCreate(0,Name,OBJ_HLINE,0,0,Price0); ObjectSetInteger(0,Name,OBJPROP_WIDTH,1); ObjectSetInteger(0,Name,OBJPROP_COLOR,COLOR); }
+}
+
+void ObjectCreat2(string A_name_0, string A_text_8, double A_x_16, color A_color_32) {
+   if(ObjectFind(0,A_name_0)>=0) { ObjectSetString(0,A_name_0,OBJPROP_TEXT,A_text_8); ObjectSetInteger(0,A_name_0,OBJPROP_COLOR,A_color_32); return; }
+   ObjectCreate(0,A_name_0,OBJ_TEXT,0,iTime(_Symbol,PERIOD_CURRENT,1),A_x_16); ObjectSetInteger(0,A_name_0,OBJPROP_COLOR,A_color_32); ObjectSetString(0,A_name_0,OBJPROP_TEXT,A_text_8); ObjectSetInteger(0,A_name_0,OBJPROP_FONTSIZE,25); ObjectSetString(0,A_name_0,OBJPROP_FONT,"微软雅黑");
+}
+
+void ObjectCreat3(string Name, double OBJPrice1, color COLOR) {
+   if(ObjectFind(0,Name)>=0) ObjectSetDouble(0,Name,OBJPROP_PRICE,0,OBJPrice1);
+   else { ObjectCreate(0,Name,OBJ_HLINE,0,TimeCurrent(),OBJPrice1); ObjectSetInteger(0,Name,OBJPROP_WIDTH,1); ObjectSetInteger(0,Name,OBJPROP_STYLE,STYLE_DASHDOT); ObjectSetInteger(0,Name,OBJPROP_COLOR,COLOR); }
+}
+
+void ObjectCreat4(string Name, string Text, datetime OBJTime1, double OBJPrice1, color COLOR) {
+   if(ObjectFind(0,Name)>=0) { ObjectSetString(0,Name,OBJPROP_TEXT,Text); ObjectSetInteger(0,Name,OBJPROP_COLOR,COLOR); }
+   else { ObjectCreate(0,Name,OBJ_TEXT,0,OBJTime1,OBJPrice1); ObjectSetInteger(0,Name,OBJPROP_COLOR,COLOR); ObjectSetString(0,Name,OBJPROP_TEXT,Text); ObjectSetInteger(0,Name,OBJPROP_FONTSIZE,9); ObjectSetString(0,Name,OBJPROP_FONT,"汉仪旗黑-55S"); }
+}
+
+void ButtonCreate(string Name, string txt1, string txt2, int XX, int YX, int XL, int YL, int WZ, color clr, color back_clr, color border_clr, bool ZHClr) {
+   if(ObjectFind(0,Name)==-1) { ObjectCreate(0,Name,OBJ_BUTTON,0,0,0); ObjectSetInteger(0,Name,OBJPROP_XDISTANCE,XX); ObjectSetInteger(0,Name,OBJPROP_YDISTANCE,YX); ObjectSetInteger(0,Name,OBJPROP_XSIZE,XL); ObjectSetInteger(0,Name,OBJPROP_YSIZE,YL); ObjectSetInteger(0,Name,OBJPROP_CORNER,WZ); ObjectSetString(0,Name,OBJPROP_FONT,"微软雅黑"); ObjectSetInteger(0,Name,OBJPROP_FONTSIZE,13); ObjectSetInteger(0,Name,OBJPROP_BORDER_COLOR,border_clr); }
+   if(ObjectGetInteger(0,Name,OBJPROP_STATE)==1) { if(ZHClr) { ObjectSetInteger(0,Name,OBJPROP_COLOR,back_clr); ObjectSetInteger(0,Name,OBJPROP_BGCOLOR,clr); } ObjectSetString(0,Name,OBJPROP_TEXT,txt2); }
+   else { ObjectSetInteger(0,Name,OBJPROP_COLOR,clr); ObjectSetInteger(0,Name,OBJPROP_BGCOLOR,back_clr); ObjectSetString(0,Name,OBJPROP_TEXT,txt1); }
+}
+
+//+------------------------------------------------------------------+
+//| OnTick 主循环                                                     |
+//+------------------------------------------------------------------+
+void OnTick() {
+   double Ask=SymbolInfoDouble(_Symbol,SYMBOL_ASK);
+   double Bid=SymbolInfoDouble(_Symbol,SYMBOL_BID);
+   if(!MQLInfoInteger(MQL_TESTER) && MathAbs(TimeCurrent()-Day0)>5*86400) { ObjectsDeleteAll(0,-1,-1); Day0=(int)TimeCurrent(); }
+   if(MQLInfoInteger(MQL_TESTER)) OnTester();
+   CountOrders();
+
+   // 硬止损检查
+   CheckHardStopLoss();
+
+   // 修复启动误触发：首次运行时用真实趋势初始化静态变量
+   static bool firstTick = true;
+   static bool lastAllowBuy = true, lastAllowSell = true;
+   if(firstTick) {
+      firstTick = false;
+      lastAllowBuy = GetAllowBuy();
+      lastAllowSell = GetAllowSell();
+   }
+
+   if(启用反转剪枝)
+   {
+      // 空单遗留 + 多头趋势确认：不允许做空（没有强空头） 且 双指标同时看多
+      if(Gi_272 > 0 && GetAllowBuy())
+         ReversePrune(1);
+      // 多单遗留 + 空头趋势确认：不允许做多（没有强多头） 且 双指标同时看空
+      if(Gi_268 > 0 && GetAllowSell())
+         ReversePrune(0);
+   }
+
+
+   // 检查反转剪枝条件
+   if(hedgeTicket != 0) {
+      CheckPruneCondition();
+   }
+
+   // 区间控制
+   if(Use_Zone && Gi_268==0) {
+      double lowArray[]; ArraySetAsSeries(lowArray,true);
+      if(CopyLow(_Symbol,PERIOD_CURRENT,0,Gi_265+2,lowArray)>=Gi_265+2) {
+         int lowIndex=iLowest(_Symbol,PERIOD_CURRENT,MODE_LOW,Gi_265,2);
+         if(lowIndex>=0) LowPrice0=lowArray[lowIndex];
+      }
+      if(Bid<LowPrice0) { if(Ask<LowPrice) LowPrice=Ask; } else LowPrice=Ask;
+   } else if(Ask<LowPrice) LowPrice=Ask;
+   if(Use_Zone && Gi_272==0) {
+      double highArray[]; ArraySetAsSeries(highArray,true);
+      if(CopyHigh(_Symbol,PERIOD_CURRENT,0,Gi_265+2,highArray)>=Gi_265+2) {
+         int highIndex=iHighest(_Symbol,PERIOD_CURRENT,MODE_HIGH,Gi_265,2);
+         if(highIndex>=0) HighPrice0=highArray[highIndex];
+      }
+      if(Bid>HighPrice0) { if(Bid>HighPrice) HighPrice=Bid; } else HighPrice=Bid;
+   } else if(Bid>HighPrice) HighPrice=Bid;
+   if(Use_Msg) CommentMsg();
+
+   // 显示止盈线
+   if(Gi_268!=Gi_144) {
+      Gi_144=Gi_268;
+      if(Gi_315) O_Modify(0);
+      else { if(Gi_268>0) ObjectCreat1("xxxxx1",Gd_168+MathMax(Gi_319,Gi_316-Gi_318*(Gi_268-1))*Gi_276*Gd_284,clrBlue); else if(ObjectFind(0,"xxxxx1")>=0) ObjectDelete(0,"xxxxx1"); }
+   }
+   if(Gi_272!=Gi_148) {
+      Gi_148=Gi_272;
+      if(Gi_315) O_Modify(1);
+      else { if(Gi_272>0) ObjectCreat1("xxxxx2",Gd_176-MathMax(Gi_319,Gi_316-Gi_318*(Gi_272-1))*Gi_276*Gd_284,clrRed); else if(ObjectFind(0,"xxxxx2")>=0) ObjectDelete(0,"xxxxx2"); }
+   }
+
+
+
+   // 逆势移动止损
+   if(Gi_322>0) {
+      if(Gi_268==0) STTPPrice0=0;
+      if(Gi_268>0) {
+         double currentProfitPoints=(Bid-Gd_168)/(Gi_276*Gd_284);
+         if(currentProfitPoints>=Gi_322_StartProfit && Bid>Gd_168+Gi_322*Gi_276*Gd_284) {
+            double newSL=Bid-Gi_322*Gi_276*Gd_284;
+            if(newSL-STTPPrice0>=Gi_322_Step*Gi_276*Gd_284) { STTPPrice0=newSL; O_Modify1(0,newSL); }
+         }
+      }
+      if(Gi_268>0 && Bid<STTPPrice0) CloseOrders(POSITION_TYPE_BUY);
+      if(Gi_272==0) STTPPrice1=100000;
+      if(Gi_272>0) {
+         double currentProfitPoints=(Gd_176-Ask)/(Gi_276*Gd_284);
+         if(currentProfitPoints>=Gi_322_StartProfit && Ask<Gd_176-Gi_322*Gi_276*Gd_284) {
+            double newSL=Ask+Gi_322*Gi_276*Gd_284;
+            if(STTPPrice1-newSL>=Gi_322_Step*Gi_276*Gd_284) { STTPPrice1=newSL; O_Modify1(1,newSL); }
+         }
+      }
+      if(Gi_272>0 && Ask>STTPPrice1) CloseOrders(POSITION_TYPE_SELL);
+   }
+
+   // 总盈亏平仓
+   BoolClose=false;
+   if((Gd_328>0.0 && Gd_216>=Gd_328) || (Gd_320>0.0 && Gd_216<=(-Gd_320))) CloseOrders(POSITION_TYPE_BUY);
+   if((Gd_328>0.0 && Gd_218>=Gd_328) || (Gd_320>0.0 && Gd_218<=(-Gd_320))) CloseOrders(POSITION_TYPE_SELL);
+
+   // 逆势止盈
+   if(Gi_268 > 0) {
+      bool takeProfitBuy = false;
+      if(Gi_268 == 1) {
+         // 首单使用固定止盈点数
+         takeProfitBuy = (Bid > Gd_168 + 首单固定止盈点数 * Gi_276 * Gd_284);
+      } else {
+         // 多单（>=2）统一使用逆势盈利点数（递减）
+         double tpPoints = MathMax(Gi_319, Gi_316 - Gi_318 * (Gi_268 - 1));
+         takeProfitBuy = (Bid > Gd_168 + tpPoints * Gi_276 * Gd_284);
+      }
+      if(takeProfitBuy) CloseOrders(POSITION_TYPE_BUY);
+   }
+   
+   if(Gi_272 > 0) {
+      bool takeProfitSell = false;
+      if(Gi_272 == 1) {
+         takeProfitSell = (Ask < Gd_176 - 首单固定止盈点数 * Gi_276 * Gd_284);
+      } else {
+         double tpPoints = MathMax(Gi_319, Gi_316 - Gi_318 * (Gi_272 - 1));
+         takeProfitSell = (Ask < Gd_176 - tpPoints * Gi_276 * Gd_284);
+      }
+      if(takeProfitSell) CloseOrders(POSITION_TYPE_SELL);
+   }
+   if(BoolClose) return;
+   G_lots_290=NormalizeDouble(AccountInfoDouble(ACCOUNT_BALANCE)/50000*资金5W单笔最大下单量,Gi_280);
+
+   // ========== 逆势马丁模块（整合分层参数和趋势过滤）==========
+      // 放在 OnTick 内其他 static 变量附近
+   static datetime lastBuyAddBarTime = 0;
+   static datetime lastSellAddBarTime = 0;
+   if(OpenMode==0) {
+      datetime curTime=TimeCurrent();
+      trade.SetExpertMagicNumber(MAGIC_MARTIN);
+      trade.SetDeviationInPoints(Gi_336*Gi_276);
+      // 多单首次开仓
+      if(Gi_268==0 && (Gi_269==0||Gi_269==2)) {
+         bool allow = !GetAllowSell();   // 允许做多 ? 不是强空头趋势
+         double retracePoints = 1;
+         bool condition = (OpenAdd0 || (OpenNew && CheckTime() && Ask-LowPrice>=retracePoints*Gi_276*Gd_284
+                           && allow));
+         if(condition) {
+            OpenAdd0=false;
+            if((TrackXuNi && Gi_720<Gi_309) || G_lots_292<MinLot) {
+               Gi_323++; ObjectCreat3("xxxxxxx0"+IntegerToString(Gi_720),Ask,clrLime);
+               ObjectCreat4("xxxxxxx2"+IntegerToString(Gi_720),"#"+IntegerToString(Gi_720)+" buy "+DoubleToString(G_lots_292,4),curTime,2*Ask-Bid,clrWhite);
+               ShowArrow0(0,Gi_720);
+               Gd_720[Gi_720]=G_lots_292; Gd_730[Gi_720]=Ask; Gi_720++;
+            } else {
+               LotsAll=NormalizeDouble(G_lots_292,Gi_280);
+               if(trade.Buy(LotsAll,_Symbol,Ask,0,0,G_comment_344+IntegerToString(Gi_268))) G_ticket_264=trade.ResultOrder();O_Modify(0);
+            }
+         }
+      }
+      // 空单首次开仓
+      if(Gi_272==0 && (Gi_269==1||Gi_269==2)) {
+         bool allow = !GetAllowBuy();    // 允许做空 ? 不是强多头趋势
+         double retracePoints =1;
+         bool condition = (OpenAdd1 || (OpenNew && CheckTime() && HighPrice-Bid>=retracePoints*Gi_276*Gd_284
+                           && allow));
+         if(condition) {
+            OpenAdd1=false;
+            if((TrackXuNi && Gi_721<Gi_309) || G_lots_292<MinLot) {
+               Gi_324++; ObjectCreat3("xxxxxxx1"+IntegerToString(Gi_721),Bid,clrLime);
+               ObjectCreat4("xxxxxxx3"+IntegerToString(Gi_721),"#"+IntegerToString(Gi_721)+" sell "+DoubleToString(G_lots_292,4),curTime,Ask,clrWhite);
+               ShowArrow0(1,Gi_721);
+               Gd_721[Gi_721]=G_lots_292; Gd_731[Gi_721]=Bid; Gi_721++;
+            } else {
+               LotsAll=NormalizeDouble(G_lots_292,Gi_280);
+               if(trade.Sell(LotsAll,_Symbol,Bid,0,0,G_comment_344+IntegerToString(Gi_272))) G_ticket_264=trade.ResultOrder();O_Modify(1);
+            }
+         }
+      }
+// 多单加仓
+if(Gi_268 > 0 && (Gi_269 == 0 || Gi_269 == 2)) {
+   bool canAdd = false;
+    // ===== 剪枝状态直接禁止加仓（包括手工加仓） =====
+    if(prunedBuy) {
+        OpenAdd0 = false;   // 忽略可能的按钮动作
+        // 直接跳过所有后续判断，canAdd 保持 false
+    } else {
+        if(OpenAdd0) {
+            canAdd = true;
+        }
+   else if(OpenNew) {
+      double gapMult, retraceMult, multiplier;
+      UpdateLayerParameters(0, gapMult, retraceMult, multiplier);
+      double dynamicRetrace = GetDynamicRetracePoints();   // 动态回调点数
+      double currentGap = 逆势加码间隔+GetDynamicRetracePoints();
+      double minStepPoints = MathMax(Gi_321, currentGap - Gi_320*(Gi_268-1));
+      bool cond1 = (Gi_268 < Gi_308 && Ask - LowPrice >= dynamicRetrace * Gi_276 * Gd_284 &&
+                    G_order_open_price_152 - Ask >= minStepPoints * Gi_276 * Gd_284);
+      bool cond2 = (Gi_310 && G_order_open_price_150 == G_order_open_price_153 &&
+                    Gi_268 < Gi_307 && Ask - G_order_open_price_153 >= Gi_313 * Gi_276 * Gd_284);
+      bool baseCond = (cond1 || cond2);
+      bool allow = !GetAllowSell();   // 允许做多 ? 不是强空头趋势
+      if(baseCond && allow) canAdd = true;
+
+      // === 超限速单数后，每根K线限加1单 ===
+      if(canAdd && Gi_268 > 限速起始单数) {
+         datetime currentBarTime = iTime(_Symbol, PERIOD_CURRENT, 0);
+         if(currentBarTime == lastBuyAddBarTime) {
+            canAdd = false;
+         }
+      }
+
+      if(canAdd) {
+         // 手数计算已移至条件满足后的开仓阶段
+      }
+   }
+   }
+
+   if(canAdd) {
+      if(Gi_268 > 限速起始单数) {
+         lastBuyAddBarTime = iTime(_Symbol, PERIOD_CURRENT, 0);
+      }
+      OpenAdd0 = false;
+      LotsC0 = 0; l_pod_110 = 0;
+
+      // ========== 手数计算：超过限速起始单数且动态回调启用 → 均价拉近算法 ==========
+      if(Gi_268 > 限速起始单数 && 启用均价拉近加仓) {
+         double totalLots = Gd_184;        // 当前多单总手数（由 CountOrders 更新）
+         double avgPrice  = Gd_168;        // 当前多单均价
+         double newPrice  = Ask;           // 即将开仓的多单成交价
+         double pointVal  = Gi_276 * Gd_284;
+         double dynamicRetrace = 目标均价离现价间距;
+
+         // 目标均价：在 Ask 上方动态回调点数处（拉低均价，但不低于市价）
+         double targetAvgPrice = Ask + dynamicRetrace * pointVal;
+
+         double rawLots = 0;
+         // 避免分母接近零
+         double denom = targetAvgPrice - newPrice;   // = dynamicRetrace * pointVal > 0
+         if(denom > pointVal * 0.01) {
+            // 公式：rawLots = totalLots * (avgPrice - targetAvgPrice) / (targetAvgPrice - newPrice)
+            double delta = avgPrice - targetAvgPrice; // 需要拉低的价差（应 > 0）
+            if(delta > 0) {
+               rawLots = totalLots * delta / denom;
+            }
+         }
+
+         if(rawLots > 0) {
+            // 限制：不超过总手数的2倍，且不超过全局最大手数
+            double maxByScale = 目标均价最大手数;
+            rawLots = MathMin(rawLots, maxByScale);
+            // 步进取整
+            double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+            rawLots = MathRound(rawLots / step) * step;
+            if(rawLots < MinLot) rawLots = MinLot;
+            else if(rawLots > MaxLot) rawLots = MaxLot;
+            LotsAll = rawLots;
+         } else {
+            // 算法失败，退回原翻倍逻辑
+            double gapMult, retraceMult, multiplier;
+            UpdateLayerParameters(0, gapMult, retraceMult, multiplier);
+            double originalMult = Gd_300;
+            Gd_300 = multiplier;
+            LotsAll = MathMin(G_lots_290, NormalizeDouble(G_lots_292 * MathPow(Gd_300, Gi_268), 4));
+            Gd_300 = originalMult;
+         }
+      } else {
+         // 未超过限速单数，或未启用动态回调，沿用原翻倍逻辑
+         double gapMult, retraceMult, multiplier;
+         UpdateLayerParameters(0, gapMult, retraceMult, multiplier);
+         double originalMult = Gd_300;
+         Gd_300 = multiplier;
+         LotsAll = MathMin(G_lots_290, NormalizeDouble(G_lots_292 * MathPow(Gd_300, Gi_268), 4));
+         Gd_300 = originalMult;
+      }
+      // ========== 手数计算结束 ==========
+
+      // --- 原有开仓执行（虚拟或真实）---
+      if((TrackXuNi && Gi_720 < Gi_309) || LotsAll < MinLot) {
+         Gi_323++; ObjectCreat3("xxxxxxx0"+IntegerToString(Gi_720), Ask, clrLime);
+         ObjectCreat4("xxxxxxx2"+IntegerToString(Gi_720), "#"+IntegerToString(Gi_720)+" buy "+DoubleToString(LotsAll,4), curTime, 2*Ask-Bid, clrWhite);
+         ShowArrow0(0, Gi_720);
+         Gd_720[Gi_720] = LotsAll; Gd_730[Gi_720] = Ask; Gi_720++;
+      } else {
+         LotsAll = NormalizeDouble(LotsAll, Gi_280);
+         while(LotsC0 < LotsAll && l_pod_110 < 10) {
+            double lotStep = MathMin(LotsAll - LotsC0, MaxLot);
+            if(trade.Buy(lotStep, _Symbol, Ask, 0, 0, G_comment_344 + IntegerToString(Gi_268))) {
+               LowPrice = Ask; LotsC0 += lotStep;
+            } else {
+               l_pod_110++; Print("下单错误 = ", GetLastError());
+            }
+         }
+      }
+   }
+}
+ // 空单加仓
+if(Gi_272 > 0 && (Gi_269 == 1 || Gi_269 == 2)) {
+   bool canAdd = false;
+   if(prunedSell) {
+       OpenAdd1 = false;   // 忽略手工加仓
+       // 直接留空，不进行任何加仓条件判断，canAdd 保持 false
+   } else {
+       // 原来的正常加仓逻辑完整搬进来
+       if(OpenAdd1) {
+           canAdd = true;
+       } 
+   else if(OpenNew) {
+      double gapMult, retraceMult, multiplier;
+      UpdateLayerParameters(1, gapMult, retraceMult, multiplier);
+      double dynamicRetrace = GetDynamicRetracePoints();
+      double currentGap = 逆势加码间隔+GetDynamicRetracePoints();
+      double minStepPoints = MathMax(Gi_321, currentGap - Gi_320*(Gi_272-1));
+      bool cond1 = (Gi_272 < Gi_308 && HighPrice - Bid >= dynamicRetrace * Gi_276 * Gd_284 &&
+                    Bid - G_order_open_price_160 >= minStepPoints * Gi_276 * Gd_284);
+      bool cond2 = (Gi_310 && G_order_open_price_158 == G_order_open_price_161 &&
+                    Gi_272 < Gi_307 && G_order_open_price_161 - Bid >= Gi_313 * Gi_276 * Gd_284);
+      bool baseCond = (cond1 || cond2);
+      bool allow = !GetAllowBuy();    // 允许做空 ? 不是强多头趋势
+      if(baseCond && allow) canAdd = true;
+
+      // === 超限速单数后，每根K线限加1单 ===
+      if(canAdd && Gi_272 > 限速起始单数) {
+         datetime currentBarTime = iTime(_Symbol, PERIOD_CURRENT, 0);
+         if(currentBarTime == lastSellAddBarTime) {
+            canAdd = false;
+         }
+      }
+
+      if(canAdd) {
+         // 手数计算已移至条件满足后的开仓阶段
+      }
+   }
+  }
+
+   if(canAdd) {
+      if(Gi_272 > 限速起始单数) {
+         lastSellAddBarTime = iTime(_Symbol, PERIOD_CURRENT, 0);
+      }
+      OpenAdd1 = false;
+      LotsC0 = 0; l_pod_110 = 0;
+
+      // ========== 手数计算：超过限速起始单数且动态回调启用 → 均价拉近算法 ==========
+      if(Gi_272 > 限速起始单数 && 启用均价拉近加仓) {
+         double totalLots = Gd_192;        // 当前空单总手数
+         double avgPrice  = Gd_176;        // 当前空单均价
+         double newPrice  = Bid;           // 即将开仓的空单成交价
+         double pointVal  = Gi_276 * Gd_284;
+         double dynamicRetrace = 目标均价离现价间距;
+
+         // 目标均价：在 Bid 下方动态回调点数处（拉高均价，但不超过市价）
+         double targetAvgPrice = Bid - dynamicRetrace * pointVal;
+
+         double rawLots = 0;
+         // 避免分母接近零
+         double denom = newPrice - targetAvgPrice;   // = dynamicRetrace * pointVal > 0
+         if(denom > pointVal * 0.01) {
+            // 公式：rawLots = totalLots * (targetAvgPrice - avgPrice) / (newPrice - targetAvgPrice)
+            double delta = targetAvgPrice - avgPrice; // 需要拉高的价差（应 > 0）
+            if(delta > 0) {
+               rawLots = totalLots * delta / denom;
+            }
+         }
+
+         if(rawLots > 0) {
+            // 限制：不超过总手数的2倍，且不超过全局最大手数
+            double maxByScale = 目标均价最大手数;
+            rawLots = MathMin(rawLots, maxByScale);
+            // 步进取整
+            double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+            rawLots = MathRound(rawLots / step) * step;
+            if(rawLots < MinLot) rawLots = MinLot;
+            else if(rawLots > MaxLot) rawLots = MaxLot;
+            LotsAll = rawLots;
+         } else {
+            // 算法失败，退回原翻倍逻辑
+            double gapMult, retraceMult, multiplier;
+            UpdateLayerParameters(1, gapMult, retraceMult, multiplier);
+            double originalMult = Gd_300;
+            Gd_300 = multiplier;
+            LotsAll = MathMin(G_lots_290, NormalizeDouble(G_lots_292 * MathPow(Gd_300, Gi_272), 4));
+            Gd_300 = originalMult;
+         }
+      } else {
+         // 未超过限速单数，或未启用动态回调，沿用原翻倍逻辑
+         double gapMult, retraceMult, multiplier;
+         UpdateLayerParameters(1, gapMult, retraceMult, multiplier);
+         double originalMult = Gd_300;
+         Gd_300 = multiplier;
+         LotsAll = MathMin(G_lots_290, NormalizeDouble(G_lots_292 * MathPow(Gd_300, Gi_272), 4));
+         Gd_300 = originalMult;
+      }
+      // ========== 手数计算结束 ==========
+
+      // --- 原有开仓执行（虚拟或真实）---
+      if((TrackXuNi && Gi_721 < Gi_309) || LotsAll < MinLot) {
+         Gi_324++; ObjectCreat3("xxxxxxx1"+IntegerToString(Gi_721), Bid, clrLime);
+         ObjectCreat4("xxxxxxx3"+IntegerToString(Gi_721), "#"+IntegerToString(Gi_721)+" sell "+DoubleToString(LotsAll,4), curTime, Ask, clrWhite);
+         ShowArrow0(1, Gi_721);
+         Gd_721[Gi_721] = LotsAll; Gd_731[Gi_721] = Bid; Gi_721++;
+      } else {
+         LotsAll = NormalizeDouble(LotsAll, Gi_280);
+         while(LotsC0 < LotsAll && l_pod_110 < 10) {
+            double lotStep = MathMin(LotsAll - LotsC0, MaxLot);
+            if(trade.Sell(lotStep, _Symbol, Bid, 0, 0, G_comment_344 + IntegerToString(Gi_272))) {
+               HighPrice = Bid; LotsC0 += lotStep;
+            } else {
+               l_pod_110++; Print("下单错误 = ", GetLastError());
+            }
+         }
+      }
+   }
+}
+}
+}
